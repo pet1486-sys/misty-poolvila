@@ -1,0 +1,92 @@
+// Misty Field Poolvilla: ซ่อนราคาอัตโนมัติในวันที่มีจอง
+// อ่านปฏิทินราคาและปฏิทินจองอย่างเดียว ไม่แก้ไม่ลบอะไรในสองอันนี้
+// แล้วคัดลอกเฉพาะราคาของวันที่ยังว่าง ไปไว้ในปฏิทินใหม่สำหรับแสดงบนเว็บ
+
+const PRICE_ID = '7848fff8f64f96da3356f5681554ed8e0a9bd2cf71933aed63a58861132c449b@group.calendar.google.com';
+const BOOKING_ID = '114f5d0470d1d485a4710ddc0039eaf0df346f998b00d7f1600767af3f5d3f52@group.calendar.google.com';
+const DISPLAY_NAME = 'ราคาวันว่าง (แสดงบนเว็บ)';
+const DAYS_BACK = 31;
+const DAYS_AHEAD = 400;
+
+// กด Run ที่ฟังก์ชันนี้ครั้งเดียว
+function setup() {
+  openCalendar(PRICE_ID, 'ราคา');
+  openCalendar(BOOKING_ID, 'จอง');
+
+  const props = PropertiesService.getScriptProperties();
+  let id = props.getProperty('DISPLAY_ID');
+  if (!id || !CalendarApp.getCalendarById(id)) {
+    id = CalendarApp.createCalendar(DISPLAY_NAME, { timeZone: 'Asia/Bangkok' }).getId();
+    props.setProperty('DISPLAY_ID', id);
+  }
+
+  ScriptApp.getProjectTriggers()
+    .filter(t => t.getHandlerFunction() === 'sync')
+    .forEach(t => ScriptApp.deleteTrigger(t));
+  ScriptApp.newTrigger('sync').forUserCalendar(PRICE_ID).onEventUpdated().create();
+  ScriptApp.newTrigger('sync').forUserCalendar(BOOKING_ID).onEventUpdated().create();
+  ScriptApp.newTrigger('sync').timeBased().everyHours(1).create();
+
+  sync();
+  console.log('เสร็จแล้ว! ID ปฏิทินใหม่: ' + id);
+}
+
+// ทำงานเองทุกครั้งที่ปฏิทินราคาหรือจองเปลี่ยน และทุก 1 ชั่วโมงกันพลาด
+function sync() {
+  const lock = LockService.getScriptLock();
+  lock.waitLock(120000);
+  try {
+    const price = openCalendar(PRICE_ID, 'ราคา');
+    const booking = openCalendar(BOOKING_ID, 'จอง');
+    const display = openCalendar(
+      PropertiesService.getScriptProperties().getProperty('DISPLAY_ID'), 'แสดงบนเว็บ');
+
+    const now = new Date();
+    const from = new Date(now.getFullYear(), now.getMonth(), now.getDate() - DAYS_BACK);
+    const to = new Date(now.getFullYear(), now.getMonth(), now.getDate() + DAYS_AHEAD);
+
+    const booked = new Set();
+    booking.getEvents(from, to).forEach(e => eventDays(e).forEach(d => booked.add(dayKey(d))));
+
+    // รายการที่ควรแสดง: ราคาของวันที่ไม่มีจอง
+    const wanted = new Map();
+    price.getEvents(from, to).forEach(e => eventDays(e).forEach(d => {
+      if (d >= from && d < to && !booked.has(dayKey(d))) {
+        wanted.set(dayKey(d) + '|' + e.getTitle(), { day: d, title: e.getTitle() });
+      }
+    }));
+
+    // ลบเฉพาะในปฏิทินแสดงบนเว็บ แล้วเพิ่มส่วนที่ขาด
+    display.getEvents(from, to).forEach(e => {
+      const key = dayKey(eventDays(e)[0]) + '|' + e.getTitle();
+      if (!wanted.delete(key)) e.deleteEvent();
+    });
+    wanted.forEach(w => {
+      display.createAllDayEvent(w.title, w.day);
+      Utilities.sleep(150);
+    });
+  } finally {
+    lock.releaseLock();
+  }
+}
+
+function openCalendar(id, label) {
+  const cal = id && CalendarApp.getCalendarById(id);
+  if (!cal) throw new Error('เปิดปฏิทิน "' + label + '" ไม่ได้ ต้องใช้บัญชี Google ที่เป็นเจ้าของปฏิทิน และรัน setup ก่อน');
+  return cal;
+}
+
+// ทุกวันที่รายการนี้ครอบคลุม (ไม่นับวันเช็กเอาต์ ถ้าลงแบบมีเวลา)
+function eventDays(e) {
+  const s = e.isAllDayEvent() ? e.getAllDayStartDate() : e.getStartTime();
+  const end = e.isAllDayEvent() ? e.getAllDayEndDate() : e.getEndTime();
+  const last = new Date(end.getFullYear(), end.getMonth(), end.getDate());
+  let d = new Date(s.getFullYear(), s.getMonth(), s.getDate());
+  const days = [d];
+  while ((d = new Date(d.getFullYear(), d.getMonth(), d.getDate() + 1)) < last) days.push(d);
+  return days;
+}
+
+function dayKey(d) {
+  return d.getFullYear() + '-' + (d.getMonth() + 1) + '-' + d.getDate();
+}
